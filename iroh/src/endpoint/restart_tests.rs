@@ -423,15 +423,18 @@ async fn new_port_case(dialler: OldDialler) -> Result {
         let new_ports = new_ports.clone();
         let conn = conn.clone();
         tokio::spawn(async move {
-            let mut opened = 0usize;
+            let mut opened = Vec::new();
             let mut closed = Vec::new();
+            let mut missed = 0u64;
             loop {
                 tokio::select! {
                     _ = &mut stopped => break,
                     event = events.next() => match event {
                         None => break,
+                        // A lost event could be a close this test must see.
+                        Some(PathEvent::Lagged { missed: n, .. }) => missed += n,
                         Some(PathEvent::Opened { remote_addr: TransportAddr::Ip(sock), .. })
-                            if new_ports.contains(&sock.port()) => opened += 1,
+                            if new_ports.contains(&sock.port()) => opened.push(Instant::now()),
                         Some(PathEvent::Closed { remote_addr: TransportAddr::Ip(sock), .. })
                             if new_ports.contains(&sock.port()) =>
                         {
@@ -446,7 +449,7 @@ async fn new_port_case(dialler: OldDialler) -> Result {
                     },
                 }
             }
-            (opened, closed)
+            (opened, closed, missed)
         })
     };
 
@@ -503,16 +506,22 @@ async fn new_port_case(dialler: OldDialler) -> Result {
     }
     let ip_paths = conn.paths().iter().filter(|p| p.is_ip()).count();
     stop_watching.send(()).ok();
-    let (opened, closed) = path_watch.await.anyerr()?;
+    let (opened, closed, missed) = path_watch.await.anyerr()?;
+    let closed_at = closed_at.expect("loop ends only after the old connections closed");
+    let opened_while_old_open = opened.iter().filter(|at| **at < closed_at).count();
     info!(
         rounds,
         ip_paths,
         most_ip_paths,
         most_ip_paths_while_old_open,
-        opened,
+        opened = opened.len(),
+        opened_while_old_open,
         "data moved both ways through the old connections' close"
     );
-    let closed_at = closed_at.expect("loop ends only after the old connections closed");
+    assert_eq!(
+        missed, 0,
+        "the path event stream lagged and lost {missed} events, so a path close may be unseen"
+    );
     let early = closed
         .iter()
         .filter(|(_, _, new_selected)| !new_selected)
@@ -534,7 +543,7 @@ async fn new_port_case(dialler: OldDialler) -> Result {
     if let OldDialler::B = dialler {
         // Otherwise this run did not reach the case it is for.
         assert!(
-            most_ip_paths_while_old_open >= 2 || opened > 0,
+            most_ip_paths_while_old_open >= 2 || opened_while_old_open > 0,
             "harness fault: the new connection never had a second IP path while the old \
              connections were open, so this run tests nothing"
         );
@@ -584,5 +593,65 @@ async fn restart_on_same_port_reconnects_and_moves_data() -> Result {
 
     r.a.close().await;
     r.b2.close().await;
+    Ok(())
+}
+
+/// Counts the datagrams `sock` receives until it has been quiet for 300 ms.
+async fn count_datagrams(sock: &tokio::net::UdpSocket) -> usize {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut count = 0;
+    while let Ok(Ok(_)) = time::timeout(Duration::from_millis(300), sock.recv_from(&mut buf)).await
+    {
+        count += 1;
+    }
+    count
+}
+
+/// A dial to a remote whose selected path is alive sends its handshake to the selected
+/// path only.  Another address the caller passes for the remote, a socket that never
+/// answers, gets nothing on that dial or on a later one.  A first dial, with nothing
+/// selected yet, does reach it, which shows the socket can see a handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn redial_with_a_live_selected_path_sends_to_it_only() -> Result {
+    init_logging();
+    let a = bind(SecretKey::generate(), Bind::Loopback).await?;
+    let b = bind(SecretKey::generate(), Bind::LoopbackV4Port(0)).await?;
+    let (conns_tx, _b_conns) = mpsc::unbounded_channel();
+    tokio::spawn(serve(b.clone(), conns_tx));
+    let other = tokio::net::UdpSocket::bind("127.0.0.1:0").await.anyerr()?;
+    let b_addr = direct_addr(&b).with_ip_addr(other.local_addr().anyerr()?);
+
+    let first = time::timeout(CONNECT_DEADLINE, a.connect(b_addr.clone(), ALPN))
+        .await
+        .anyerr()??;
+    echo(&first, b"first dial").await?;
+    let on_first = count_datagrams(&other).await;
+    info!(
+        on_first,
+        "datagrams at the other address after the first dial"
+    );
+    assert!(
+        on_first > 0,
+        "harness fault: the first dial, with nothing selected, sent nothing to the other \
+         address, so this run tests nothing"
+    );
+
+    // `first` stays open, so its path to B stays selected.  Each redial comes more than
+    // the selected path's head start after the previous one.
+    for round in 0..2 {
+        let conn = time::timeout(CONNECT_DEADLINE, a.connect(b_addr.clone(), ALPN))
+            .await
+            .anyerr()??;
+        echo(&conn, b"redial").await?;
+        let got = count_datagrams(&other).await;
+        info!(round, got, "datagrams at the other address after a redial");
+        assert_eq!(
+            got, 0,
+            "redial {round} sent {got} datagrams to an address other than the live selected path"
+        );
+    }
+
+    a.close().await;
+    b.close().await;
     Ok(())
 }
