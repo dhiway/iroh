@@ -4316,6 +4316,9 @@ mod tests {
 }
 
 #[cfg(all(test, with_crypto_provider, not(wasm_browser)))]
+mod restart_tests;
+
+#[cfg(all(test, with_crypto_provider, not(wasm_browser)))]
 mod strict_relays_tests {
     use std::{
         net::{IpAddr, Ipv4Addr, Ipv6Addr},
