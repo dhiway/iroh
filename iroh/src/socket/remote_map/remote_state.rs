@@ -77,6 +77,20 @@ const ACTOR_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DATAGRAM_SEND_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_DATAGRAM_SEND_TASKS: usize = 16;
 
+/// How long a new connection's handshake goes to the selected path alone.
+///
+/// A packet for a new connection that arrives this long after the first one sent to the
+/// selected path alone, with no connection added on that path since, goes to every known
+/// path.  Once the remote answers, noq stops sending to the mapped address, so such a
+/// packet is a resend: the selected path did not answer.
+const SELECTED_PATH_HEAD_START: Duration = Duration::from_millis(250);
+
+/// How long an unanswered send to the selected path counts towards the head start.
+///
+/// A dial that was abandoned or failed leaves the time of its first send behind.  After
+/// this long the next dial gets a head start again.
+const SELECTED_PATH_UNANSWERED_FOR: Duration = Duration::from_secs(10);
+
 /// A stream of events from all paths for all connections.
 ///
 /// The connection is identified using [`ConnId`].  The event `Err` variant happens when the
@@ -156,6 +170,11 @@ struct State {
     ///
     /// We only select a path once the path is functional in Noq.
     selected_path: Option<transports::FourTuple>,
+    /// The selected path's remote and when a new connection's handshake was first sent to
+    /// it alone, if no connection has been added on it since.
+    ///
+    /// See [`SELECTED_PATH_HEAD_START`].
+    selected_unanswered: Option<(transports::Addr, Instant)>,
     /// Time at which we should schedule the next holepunch attempt.
     scheduled_holepunch: Option<Instant>,
     /// When to next attempt opening paths in [`Self::pending_open_paths`].
@@ -198,6 +217,7 @@ impl RemoteStateActor {
                 paths: RemotePathState::new(metrics),
                 last_holepunch: None,
                 selected_path: Default::default(),
+                selected_unanswered: None,
                 scheduled_holepunch: None,
                 scheduled_open_path: None,
                 pending_open_paths: VecDeque::new(),
@@ -417,7 +437,7 @@ impl RemoteStateActor {
                 path_state: path_state_sender,
                 paths: Default::default(),
                 has_been_direct: false,
-                rx_at_selected_open: None,
+                selected_open: None,
             })
             .into_mut();
 
@@ -427,6 +447,17 @@ impl RemoteStateActor {
             let path_remote = self
                 .state
                 .register_and_configure_path(conn_id, conn_state, &path);
+
+            // The selected path answered.
+            if let Some(path_remote) = &path_remote
+                && self
+                    .state
+                    .selected_unanswered
+                    .as_ref()
+                    .is_some_and(|(remote, _)| *remote == path_remote.remote())
+            {
+                self.state.selected_unanswered = None;
+            }
 
             if let Some(path_remote) = path_remote
                 && !path_remote.is_relay()
@@ -490,10 +521,11 @@ impl RemoteStateActor {
             trace!("last connection closed - clearing selected_path");
             self.state.selected_path = None;
         } else if let Some(selected) = &self.state.selected_path
-            && !self
-                .connections
-                .values()
-                .any(|conn| conn.paths.values().any(|path| path == selected))
+            && !self.connections.values().any(|conn| {
+                conn.paths
+                    .values()
+                    .any(|path| path.remote() == selected.remote())
+            })
         {
             trace!("no open connection uses the selected path - selecting again");
             self.state.selected_path = None;
@@ -708,16 +740,22 @@ impl RemoteStateActor {
             // Whether the selected path is established on this connection.  When it is
             // not, this connection keeps its own paths: the selected path may belong to
             // connections to an address the remote has left, and may never open here.
-            let has_selected = conn_state.paths.values().any(|a| a == &selected);
+            // Paths are compared by remote address: the local address of a path to the
+            // same remote can differ between connections.
+            let selected_remote = selected.remote();
+            let has_selected = conn_state
+                .paths
+                .values()
+                .any(|a| a.remote() == selected_remote);
 
-            // Open path if it doesn't exist yet, unless the connection has received
-            // nothing since the selected path was last opened on it.
+            // Open path if it doesn't exist yet, unless the same path was last opened on
+            // this connection and it has received no frame since.
             if !has_selected {
-                let rx = conn.stats().udp_rx.datagrams;
-                if conn_state.rx_at_selected_open == Some(rx) {
+                let opened = (conn.stats().frame_rx, selected_remote.clone());
+                if conn_state.selected_open.as_ref() == Some(&opened) {
                     trace!(%conn_id, "nothing received since the last open, not reopening");
                 } else {
-                    conn_state.rx_at_selected_open = Some(rx);
+                    conn_state.selected_open = Some(opened);
                     self.state
                         .open_path_on_conn(*conn_id, conn_state, &conn, &selected);
                 }
@@ -736,7 +774,7 @@ impl RemoteStateActor {
                 if conn.side().is_client()
                     && has_selected
                     && path_fourtuple.is_ip()
-                    && path_fourtuple != &selected
+                    && path_fourtuple.remote() != selected_remote
                     && conn_state.paths.values().filter(|a| a.is_ip()).count() > 1
                 {
                     trace!(?path_fourtuple, %conn_id, %path_id, "closing direct path");
@@ -828,16 +866,41 @@ impl State {
         // So these errors must not be fatal for this actor (or even this operation).
 
         // Only the packets a new outgoing connection sends before the remote first answers
-        // come here.  They go to the selected path first and then to every other known
-        // path.  The selected path was chosen for the connections we already hold, and
-        // those can be dead: a remote that restarted on another address without closing
-        // them is reachable only on another path until they reach their idle timeout.
-        let targets = {
-            let selected = self.selected_path.as_ref().map(|path| path.remote());
+        // come here.  The selected path gets them alone for a head start; a packet sent
+        // after it, with no connection added on the selected path since, also goes to
+        // every other known path.  The selected path was chosen for the connections we
+        // already hold, and those can be dead: a remote that restarted on another address
+        // without closing them is reachable only on another path until they reach their
+        // idle timeout.
+        let selected = self.selected_path.as_ref().map(|path| path.remote());
+        let head_start = selected.as_ref().is_some_and(|addr| {
+            let now = Instant::now();
+            let since = match &self.selected_unanswered {
+                Some((remote, since))
+                    if remote == addr
+                        && now.duration_since(*since) < SELECTED_PATH_UNANSWERED_FOR =>
+                {
+                    *since
+                }
+                _ => {
+                    self.selected_unanswered = Some((addr.clone(), now));
+                    now
+                }
+            };
+            now.duration_since(since) < SELECTED_PATH_HEAD_START
+        });
+        let targets = if head_start && let Some(addr) = &selected {
+            trace!(?addr, "sending datagram to selected path");
+
+            // TODO(Frando): We might want to include a local IP here in the future, if we confidently
+            // know that it is the correct one.
+            // See https://github.com/n0-computer/iroh/issues/4280.
+            smallvec![transports::FourTuple::from_remote(addr.clone())]
+        } else {
             trace!(
                 ?selected,
                 paths = ?self.paths.addrs().collect::<Vec<_>>(),
-                "sending datagram to the selected path and all known paths",
+                "sending datagram to all known paths",
             );
             if selected.is_none() && self.paths.is_empty() {
                 warn!("Cannot send datagrams: No paths to remote endpoint known");
@@ -1313,13 +1376,14 @@ struct ConnectionState {
     ///
     /// Used for recording metrics.
     has_been_direct: bool,
-    /// How many datagrams the connection had received when the selected path was last
-    /// opened on it.
+    /// The frames the connection had received, and the selected path's remote, when the
+    /// selected path was last opened on it.
     ///
     /// Opening a path restarts the connection's idle timer, even when nothing comes
-    /// back.  A connection that has received nothing since the last such open may be
-    /// to a remote that is gone, so it is not given another one.
-    rx_at_selected_open: Option<u64>,
+    /// back.  A connection that has received nothing since the last open of the same
+    /// path may be to a remote that is gone, so it is not given another one.  Frames are
+    /// counted only from packets that decrypted, so a forged datagram does not count.
+    selected_open: Option<(noq::FrameStats, transports::Addr)>,
 }
 
 impl ConnectionState {
