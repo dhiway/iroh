@@ -386,7 +386,6 @@ fn ports(addrs: &[SocketAddr]) -> Vec<u16> {
 /// the old connections take to idle out, through the moment they close.  After they
 /// close, the new connection's path is the selected one.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "fails until a new connection stops depending on the old selected path"]
 async fn restart_on_new_port_reconnects_and_moves_data() -> Result {
     new_port_case(OldDialler::A).await
 }
@@ -396,7 +395,6 @@ async fn restart_on_new_port_reconnects_and_moves_data() -> Result {
 /// IP path while the dead address is still selected.  None of its paths may be closed in
 /// favour of the dead one.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "fails until a new connection stops depending on the old selected path"]
 async fn restart_on_new_port_after_the_remote_dialled_reconnects_and_moves_data() -> Result {
     new_port_case(OldDialler::B).await
 }

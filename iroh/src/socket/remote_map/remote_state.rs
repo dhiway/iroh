@@ -417,6 +417,7 @@ impl RemoteStateActor {
                 path_state: path_state_sender,
                 paths: Default::default(),
                 has_been_direct: false,
+                rx_at_selected_open: None,
             })
             .into_mut();
 
@@ -488,6 +489,15 @@ impl RemoteStateActor {
         if self.connections.is_empty() {
             trace!("last connection closed - clearing selected_path");
             self.state.selected_path = None;
+        } else if let Some(selected) = &self.state.selected_path
+            && !self
+                .connections
+                .values()
+                .any(|conn| conn.paths.values().any(|path| path == selected))
+        {
+            trace!("no open connection uses the selected path - selecting again");
+            self.state.selected_path = None;
+            self.select_path();
         }
     }
 
@@ -690,14 +700,28 @@ impl RemoteStateActor {
             return;
         };
 
-        for (conn_id, conn_state) in self.connections.iter() {
+        for (conn_id, conn_state) in self.connections.iter_mut() {
             let Some(conn) = conn_state.handle.upgrade() else {
                 continue;
             };
 
-            // Open path if it doesn't exist yet.
-            self.state
-                .open_path_on_conn(*conn_id, conn_state, &conn, &selected);
+            // Whether the selected path is established on this connection.  When it is
+            // not, this connection keeps its own paths: the selected path may belong to
+            // connections to an address the remote has left, and may never open here.
+            let has_selected = conn_state.paths.values().any(|a| a == &selected);
+
+            // Open path if it doesn't exist yet, unless the connection has received
+            // nothing since the selected path was last opened on it.
+            if !has_selected {
+                let rx = conn.stats().udp_rx.datagrams;
+                if conn_state.rx_at_selected_open == Some(rx) {
+                    trace!(%conn_id, "nothing received since the last open, not reopening");
+                } else {
+                    conn_state.rx_at_selected_open = Some(rx);
+                    self.state
+                        .open_path_on_conn(*conn_id, conn_state, &conn, &selected);
+                }
+            }
 
             for (path_id, path_fourtuple) in conn_state.paths.iter() {
                 let Some(path) = conn.path(*path_id) else {
@@ -710,6 +734,7 @@ impl RemoteStateActor {
                 // to avoid the client and server independently closing different paths
                 // and racing to abandon the last one.
                 if conn.side().is_client()
+                    && has_selected
                     && path_fourtuple.is_ip()
                     && path_fourtuple != &selected
                     && conn_state.paths.values().filter(|a| a.is_ip()).count() > 1
@@ -802,24 +827,33 @@ impl State {
         // though we might not have a relay transport or ip-capable transport set up.
         // So these errors must not be fatal for this actor (or even this operation).
 
-        let targets = if let Some(addr) = self.selected_path.as_ref() {
-            trace!(?addr, "sending datagram to selected path");
+        // Only the packets a new outgoing connection sends before the remote first answers
+        // come here.  They go to the selected path first and then to every other known
+        // path.  The selected path was chosen for the connections we already hold, and
+        // those can be dead: a remote that restarted on another address without closing
+        // them is reachable only on another path until they reach their idle timeout.
+        let targets = {
+            let selected = self.selected_path.as_ref().map(|path| path.remote());
+            trace!(
+                ?selected,
+                paths = ?self.paths.addrs().collect::<Vec<_>>(),
+                "sending datagram to the selected path and all known paths",
+            );
+            if selected.is_none() && self.paths.is_empty() {
+                warn!("Cannot send datagrams: No paths to remote endpoint known");
+            }
 
             // TODO(Frando): We might want to include a local IP here in the future, if we confidently
             // know that it is the correct one.
             // See https://github.com/n0-computer/iroh/issues/4280.
-            smallvec![transports::FourTuple::from_remote(addr.remote())]
-        } else {
-            trace!(
-                paths = ?self.paths.addrs().collect::<Vec<_>>(),
-                "sending datagram to all known paths",
-            );
-            if self.paths.is_empty() {
-                warn!("Cannot send datagrams: No paths to remote endpoint known");
-            }
-
-            let mut targets = SmallVec::new();
+            let mut targets = match &selected {
+                Some(addr) => smallvec![transports::FourTuple::from_remote(addr.clone())],
+                None => SmallVec::new(),
+            };
             for addr in self.paths.addrs() {
+                if selected.as_ref() == Some(addr) {
+                    continue;
+                }
                 // We never want to send to our local addresses.
                 // The local address set is updated in the main loop so we can use `peek` here.
                 if let transports::Addr::Ip(sockaddr) = addr
@@ -1279,6 +1313,13 @@ struct ConnectionState {
     ///
     /// Used for recording metrics.
     has_been_direct: bool,
+    /// How many datagrams the connection had received when the selected path was last
+    /// opened on it.
+    ///
+    /// Opening a path restarts the connection's idle timer, even when nothing comes
+    /// back.  A connection that has received nothing since the last such open may be
+    /// to a remote that is gone, so it is not given another one.
+    rx_at_selected_open: Option<u64>,
 }
 
 impl ConnectionState {
