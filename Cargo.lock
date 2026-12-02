@@ -3122,7 +3122,7 @@ checksum = "38bf9645c8b145698bb0b18a4637dcacbc421ea49bef2317e4fd8065a387cf21"
 [[package]]
 name = "noq"
 version = "1.5.0"
-source = "git+https://github.com/dhiway/noq?rev=a651c1353017ab6643ea65880ce390fcd2df547d#a651c1353017ab6643ea65880ce390fcd2df547d"
+source = "git+https://github.com/dhiway/noq?rev=95f5b865476841202c8b6e4daff09271a3afefd7#95f5b865476841202c8b6e4daff09271a3afefd7"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -3143,7 +3143,7 @@ dependencies = [
 [[package]]
 name = "noq-proto"
 version = "1.5.0"
-source = "git+https://github.com/dhiway/noq?rev=a651c1353017ab6643ea65880ce390fcd2df547d#a651c1353017ab6643ea65880ce390fcd2df547d"
+source = "git+https://github.com/dhiway/noq?rev=95f5b865476841202c8b6e4daff09271a3afefd7#95f5b865476841202c8b6e4daff09271a3afefd7"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -3173,7 +3173,7 @@ dependencies = [
 [[package]]
 name = "noq-udp"
 version = "1.5.0"
-source = "git+https://github.com/dhiway/noq?rev=a651c1353017ab6643ea65880ce390fcd2df547d#a651c1353017ab6643ea65880ce390fcd2df547d"
+source = "git+https://github.com/dhiway/noq?rev=95f5b865476841202c8b6e4daff09271a3afefd7#95f5b865476841202c8b6e4daff09271a3afefd7"
 dependencies = [
  "cfg_aliases",
  "libc",
