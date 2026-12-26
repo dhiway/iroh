@@ -15,6 +15,10 @@ consumer root when the producer is available there.
 | TLS | Use the native preset provider selection and handshake completion logic. | Keep the Commons discovery preset. Inspect the resolved provider features in each consuming binary. |
 | Paths | Use the upstream socket and route machinery. | Preserve the selected-path, restart, redial and native shutdown regressions. |
 
+On x86-64 Linux, use the stock Rust linker selection. Forcing Clang with
+`-fuse-ld=lld` required a separate system linker absent from the builder.
+The Wasm runner and cross-compilation linker selections stay unchanged.
+
 Changing the preferred home relay or removing a map entry does not
 revoke an endpoint's allowlist or guarantee that an existing relay actor
 has stopped. A policy change must demonstrate cessation of traffic on
