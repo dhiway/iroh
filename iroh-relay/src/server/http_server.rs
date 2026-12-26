@@ -1632,10 +1632,9 @@ mod tests {
                 release: release.clone(),
                 dropped: dropped.clone(),
             });
-            let mut server = ServerBuilder::new("127.0.0.1:0".parse().unwrap())
+            let mut server = ServerBuilder::new(Bind::Addr("127.0.0.1:0".parse().unwrap()))
                 .access(access)
                 .spawn()
-                .await
                 .unwrap();
             let url = format!("http://{}", server.addr()).parse().unwrap();
             let connect = tokio::spawn(create_test_client(SecretKey::from_bytes(&[31; 32]), url));
@@ -1680,9 +1679,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn cleanup_upgrade_handshake_and_closed_admission() {
         tokio::time::timeout(Duration::from_secs(10), async {
-            let mut server = ServerBuilder::new("127.0.0.1:0".parse().unwrap())
+            let mut server = ServerBuilder::new(Bind::Addr("127.0.0.1:0".parse().unwrap()))
                 .spawn()
-                .await
                 .unwrap();
             let mut peer = raw_upgrade(server.addr()).await;
             assert!(response_head(&mut peer).await.starts_with(b"HTTP/1.1 101"));
@@ -1723,10 +1721,9 @@ mod tests {
                 release: Arc::new(Notify::new()),
                 dropped: dropped.clone(),
             });
-            let server = ServerBuilder::new("127.0.0.1:0".parse().unwrap())
+            let server = ServerBuilder::new(Bind::Addr("127.0.0.1:0".parse().unwrap()))
                 .access(access)
                 .spawn()
-                .await
                 .unwrap();
             let owner = Arc::downgrade(&server.service().1);
             let connect = tokio::spawn(create_test_client(
@@ -1779,10 +1776,9 @@ mod tests {
                 dropped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 returned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             });
-            let mut server = ServerBuilder::new("127.0.0.1:0".parse().unwrap())
+            let mut server = ServerBuilder::new(Bind::Addr("127.0.0.1:0".parse().unwrap()))
                 .access(access.clone())
                 .spawn()
-                .await
                 .unwrap();
             *access.service.lock().unwrap() = Some((
                 Arc::downgrade(&server.service().0),
@@ -1827,10 +1823,9 @@ mod tests {
                 release: Arc::new(Notify::new()),
                 disconnects: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             });
-            let mut server = ServerBuilder::new("127.0.0.1:0".parse().unwrap())
+            let mut server = ServerBuilder::new(Bind::Addr("127.0.0.1:0".parse().unwrap()))
                 .access(access.clone())
                 .spawn()
-                .await
                 .unwrap();
             let key = SecretKey::from_bytes(&[34; 32]);
             let endpoint = key.public();

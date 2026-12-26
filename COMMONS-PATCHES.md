@@ -10,7 +10,7 @@ consumer root when the producer is available there.
 
 | Surface | Upstream behavior used | Remaining Commons contract |
 |---|---|---|
-| Relay | Native v3 handshake, service builder and reservation-free send queue. A full queue drops its datagram so other relays can progress. | Check the immutable allowlist before sending, receiving or opening an actor. Track and cancel pending upgrades and join them on shutdown. |
+| Relay | Native v3 handshake, service builder and reservation-free send queue. A full per-relay actor queue drops its datagram so other relays can progress. | Check the immutable allowlist before sending, receiving or opening an actor. Track and cancel pending upgrades and join them on shutdown. |
 | DNS | Use the native cache and missing-record responses in the native store. | Scope records and readers. Keep admission, lease handling and awaited cleanup on injected PacketLookup. Backend failure cannot be treated as an authoritative negative answer. |
 | TLS | Use the native preset provider selection and handshake completion logic. | Keep the Commons discovery preset. Inspect the resolved provider features in each consuming binary. |
 | Paths | Use the upstream socket and route machinery. | Preserve the selected-path, restart, redial and native shutdown regressions. |

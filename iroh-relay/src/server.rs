@@ -940,7 +940,7 @@ impl Server {
                             (None, None)
                         }
                     };
-                    relay_server = Some(builder.spawn().await?);
+                    relay_server = Some(builder.spawn()?);
                     (http_addr, tls_config)
                 }
                 None => (None, None),
@@ -2320,29 +2320,30 @@ mod cleanup_tests {
         let root_finished = Arc::new(AtomicBool::new(false));
         let (r, f) = (root.clone(), root_finished.clone());
         let (e, d) = (entered.clone(), dropped.clone());
-        let mut server = http_server::ServerBuilder::new((Ipv4Addr::LOCALHOST, 0).into())
-            .request_handler(
-                Method::GET,
-                "/pending",
-                Box::new(move |_, response| {
-                    Ok(response
-                        .body(Box::new(PendingBody {
-                            entered: e.clone(),
-                            dropped: d.clone(),
-                            root: r.clone(),
-                            root_finished: f.clone(),
-                        }) as BytesBody)
-                        .unwrap())
-                }),
-            )
-            .request_handler(
-                Method::GET,
-                "/panic",
-                Box::new(|_, _| panic!("native connection panic")),
-            )
-            .spawn()
-            .await
-            .unwrap();
+        let mut server = http_server::ServerBuilder::new(http_server::Bind::Addr(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+        ))
+        .request_handler(
+            Method::GET,
+            "/pending",
+            Box::new(move |_, response| {
+                Ok(response
+                    .body(Box::new(PendingBody {
+                        entered: e.clone(),
+                        dropped: d.clone(),
+                        root: r.clone(),
+                        root_finished: f.clone(),
+                    }) as BytesBody)
+                    .unwrap())
+            }),
+        )
+        .request_handler(
+            Method::GET,
+            "/panic",
+            Box::new(|_, _| panic!("native connection panic")),
+        )
+        .spawn()
+        .unwrap();
         *root.lock().unwrap() = Some(server.task_handle().abort_handle());
         let mut stream = TcpStream::connect(server.addr()).await.unwrap();
         stream
