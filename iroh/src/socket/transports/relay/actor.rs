@@ -1265,9 +1265,12 @@ impl RelayActor {
     /// Sends datagrams to the correct [`ActiveRelayActor`], or drops them if its queue is full.
     async fn try_send_datagram(&mut self, item: RelaySendItem) {
         let url = item.url.clone();
-        let handle = self
+        let Some(handle) = self
             .active_relay_handle_for_endpoint(&item.url, &item.remote_endpoint)
-            .await?;
+            .await
+        else {
+            return;
+        };
         match handle.datagrams_send_queue.try_send(item) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -1736,7 +1739,7 @@ mod tests {
                 ecn: None,
             },
         };
-        assert!(actor.try_send_datagram(item).await.is_none());
+        actor.try_send_datagram(item).await;
         actor
             .on_network_change(crate::net_report::Report {
                 preferred_relay: Some(foreign.clone()),
