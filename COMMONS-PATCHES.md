@@ -1,5 +1,27 @@
 # Local Commons development patches
 
+## 1.7.0 candidate
+
+Upstream release `21eba9a79aacee3542db5ca2e820c8414e36f26f` is joined
+with Commons `c14b9b948e37d4fcc94955901ace9971ef14ed2f`. The isolated
+lock selects Commons Noq `7cd9a9620a86cc7985ed37805fd9b6e06bef00d0`
+for noq, noq-proto and noq-udp. Repeat the source selection at each
+consumer root when the producer is available there.
+
+| Surface | Upstream behavior used | Remaining Commons contract |
+|---|---|---|
+| Relay | Native v3 handshake, service builder and reservation-free send queue. A full queue drops its datagram so other relays can progress. | Check the immutable allowlist before sending, receiving or opening an actor. Track and cancel pending upgrades and join them on shutdown. |
+| DNS | Use the native cache and missing-record responses in the native store. | Scope records and readers. Keep admission, lease handling and awaited cleanup on injected PacketLookup. Backend failure cannot be treated as an authoritative negative answer. |
+| TLS | Use the native preset provider selection and handshake completion logic. | Keep the Commons discovery preset. Inspect the resolved provider features in each consuming binary. |
+| Paths | Use the upstream socket and route machinery. | Preserve the selected-path, restart, redial and native shutdown regressions. |
+
+Changing the preferred home relay or removing a map entry does not
+revoke an endpoint's allowlist or guarantee that an existing relay actor
+has stopped. A policy change must demonstrate cessation of traffic on
+the old route, including after reconnect. Compare the loaded and healthy
+relay queues under pressure. Reopening a store on one version also leaves
+the cross-version DNS persistence case untested.
+
 ## 1.5.0 transition
 
 The upstream release is `ea3bbb6ab41fa23816d7f9e3220ab77d444435b2`. The
