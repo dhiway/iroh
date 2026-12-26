@@ -180,6 +180,9 @@ pub(crate) struct Options {
     pub(crate) proxy_url: Option<Url>,
     pub(crate) relay_allowlist: crate::endpoint::RelayAllowlist,
 
+    /// Minimum relay protocol version allowed during negotiation for all relay connections.
+    pub(crate) min_relay_protocol_version: crate::RelayProtocolVersion,
+
     /// TLS configuration for HTTPS and non-iroh-QUIC connections.
     pub(crate) tls_config: rustls::ClientConfig,
 
@@ -883,6 +886,7 @@ impl EndpointInner {
             dns_resolver,
             proxy_url,
             relay_allowlist,
+            min_relay_protocol_version,
             server_config,
             tls_config,
             metrics,
@@ -928,6 +932,7 @@ impl EndpointInner {
             #[cfg(not(wasm_browser))]
             dns_resolver: dns_resolver.clone(),
             proxy_url: proxy_url.clone(),
+            min_protocol_version: min_relay_protocol_version,
             ipv6_reported: ipv6_reported.clone(),
             tls_config: tls_config.clone(),
             metrics: metrics.socket.clone(),
@@ -1776,6 +1781,12 @@ impl Actor {
     fn re_stun(&mut self, why: UpdateReason) {
         let state = self.local_interfaces_watcher.get();
 
+        if self.sock.relay_map.is_empty() {
+            // Reports don't run if rleays aren't available, so inject a default one.
+            self.transports_network_change
+                .on_network_change(&net_report::Report::default());
+        }
+
         // This block is a band-aid for https://github.com/n0-computer/iroh/issues/4588
         // See patchbay test `lan_switch_advertises_new_addr_without_relay`
         #[cfg(not(wasm_browser))]
@@ -1987,8 +1998,12 @@ impl Actor {
     fn handle_net_report_report(&mut self, mut report: Option<net_report::Report>) {
         if let Some(ref mut r) = report {
             self.sock.ipv6_reported.store(r.udp_v6, Ordering::Relaxed);
+            let relay_map = &self.sock.relay_map;
+            // A report that started before a relay was removed can still prefer that relay.
+            r.preferred_relay.take_if(|url| !relay_map.contains(url));
             if r.preferred_relay.is_none()
                 && let Some(my_relay) = self.sock.my_relay()
+                && relay_map.contains(&my_relay)
             {
                 r.preferred_relay.replace(my_relay);
             }
@@ -2194,6 +2209,7 @@ mod tests {
             secret_key,
             proxy_url: None,
             relay_allowlist: Default::default(),
+            min_relay_protocol_version: crate::RelayProtocolVersion::OLDEST,
             dns_resolver: DnsResolver::new(),
             server_config,
             tls_config: CaTlsConfig::default()
@@ -2614,6 +2630,7 @@ mod tests {
             dns_resolver,
             proxy_url: None,
             relay_allowlist: Default::default(),
+            min_relay_protocol_version: crate::RelayProtocolVersion::OLDEST,
             server_config,
             tls_config: CaTlsConfig::default()
                 .client_config(crypto_provider.clone())

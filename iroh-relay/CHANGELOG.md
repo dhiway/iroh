@@ -3,6 +3,49 @@
 All notable changes to iroh-relay will be documented in this file.
 
 <!-- git-cliff: end of header -->
+## [1.7.0](https://github.com/n0-computer/iroh/compare/v1.6.0..1.7.0) - 2026-12-10
+
+### ⛰️  Features
+
+- *(iroh-relay)* Don't warn for every packet dropped on a full send queue ([#4767](https://github.com/n0-computer/iroh/issues/4767)) - ([803dbc0](https://github.com/n0-computer/iroh/commit/803dbc044d9e03054bc552b784d15f64bcabc534))
+- *(iroh-relay)* Prefer the X25519MLKEM768 key exchange, prefer aws-lc-rs over ring when both are enabled ([#4760](https://github.com/n0-computer/iroh/issues/4760)) - ([004cee3](https://github.com/n0-computer/iroh/commit/004cee3d13217fe21a6fb002e193b5a5a711a555))
+
+### ⚙️ Miscellaneous Tasks
+
+- Update to noq 1.7.0 ([#4764](https://github.com/n0-computer/iroh/issues/4764)) - ([b7e015e](https://github.com/n0-computer/iroh/commit/b7e015e4809ae5a015048121607f611bd2403c87))
+
+### Deps
+
+- Fix minimal postcard version ([#4746](https://github.com/n0-computer/iroh/issues/4746)) - ([a1947ee](https://github.com/n0-computer/iroh/commit/a1947ee205ef9ba41233a14b01896a5a220a2cb3))
+
+
+## [1.6.0](https://github.com/n0-computer/iroh/compare/v1.5.0..v1.6.0) - 2026-12-02
+
+### ⛰️  Features
+
+- *(iroh, iroh-relay)* Add relay protocol v3 binding the handshake to the relay URL - ([d8673c6](https://github.com/n0-computer/iroh/commit/d8673c65d4a6abe35d4e441662851adc057b6345))
+- *(iroh, iroh-relay)* Report relays that support none of the offered protocol versions - ([713bccd](https://github.com/n0-computer/iroh/commit/713bccd0ba64a874149d6c13801d0148abc9e2f9))
+- *(iroh-relay)* Increase listen backlog of the relay listener ([#4699](https://github.com/n0-computer/iroh/issues/4699)) - ([5544ddb](https://github.com/n0-computer/iroh/commit/5544ddbeaa5524855bbd809dc3d48e63778115f0))
+- *(iroh-relay)* Let embedders replace a relay service's URLs - ([3b451d1](https://github.com/n0-computer/iroh/commit/3b451d193c15f1a31ee39764219c3634890e479a))
+
+### 🐛 Bug Fixes
+
+- *(iroh-relay)* Back off when accepting connections fails ([#4719](https://github.com/n0-computer/iroh/issues/4719)) - ([3955bf6](https://github.com/n0-computer/iroh/commit/3955bf6ea93799f253e57f53d34779e88e36948b))
+- *(iroh-relay)* Fail the websocket stream on a non-binary message - ([8d528ed](https://github.com/n0-computer/iroh/commit/8d528ed917c0c0c1c01c2ebc0c206a6a224c1336))
+- *(iroh-relay)* Turn off datagram receive on the QAD server - ([767ca51](https://github.com/n0-computer/iroh/commit/767ca514415f5d6a7b848f6639044e44ae4018df))
+- *(iroh-relay)* Refuse streams and datagrams on QAD client connections - ([f54de0e](https://github.com/n0-computer/iroh/commit/f54de0e6cf69ca0255d4a7f587793dd5d344c335))
+- *(iroh-relay)* Log and retry a failed certificate reload - ([dca4bf5](https://github.com/n0-computer/iroh/commit/dca4bf5cb521f375e4405b6a0f5fdd36a6782c0c))
+
+### ⚙️ Miscellaneous Tasks
+
+- Fix deny, semver, and hickory breakages ([#4714](https://github.com/n0-computer/iroh/issues/4714)) - ([185ccf5](https://github.com/n0-computer/iroh/commit/185ccf572691326eee2fb4ce2e11a12acc0f3aa6))
+
+### Deps
+
+- Bump tokio-rustls-acme and axum-server ([#4721](https://github.com/n0-computer/iroh/issues/4721)) - ([85e8070](https://github.com/n0-computer/iroh/commit/85e8070ee8163eaa0d377721d55464696c368d34))
+- Require noq 1.6.0 - ([6767e27](https://github.com/n0-computer/iroh/commit/6767e274789cdb291646e74cada373ba20ad9cf0))
+
+
 ## [1.5.0](https://github.com/n0-computer/iroh/compare/v1.4.2..1.5.0) - 2026-11-19
 
 ### ⛰️  Features

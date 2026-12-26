@@ -55,9 +55,9 @@ use tokio_rustls_acme::{
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info, info_span, instrument};
 
-use self::http_server::{BytesBody, HyperError, HyperResult};
+use self::http_server::{BytesBody, HyperError, HyperResult, handle_accept_error};
 use crate::{
-    defaults::DEFAULT_KEY_CACHE_CAPACITY,
+    defaults::{DEFAULT_KEY_CACHE_CAPACITY, DEFAULT_LISTEN_BACKLOG},
     http::{AUTH_TOKEN_URL_QUERY_PARAM, ProtocolVersion, RELAY_PROBE_RELATIVE_PATH},
     quic::server::{QuicServer, QuicSpawnError, ServerHandle as QuicServerHandle},
     tls::CaTlsConfig,
@@ -69,14 +69,15 @@ pub mod http_server;
 mod metrics;
 pub(crate) mod resolver;
 pub mod streams;
-#[cfg(feature = "test-utils")]
+#[cfg(any(test, feature = "test-utils"))]
 pub mod testing;
 
 pub use self::{
-    http_server::{Handlers, RelayService},
+    http_server::{Handlers, MissingRelayUrls, RelayService, RelayServiceBuilder},
     metrics::{Metrics, RelayMetrics},
     resolver::{DEFAULT_CERT_RELOAD_INTERVAL, reloading_resolver},
 };
+pub use crate::protos::handshake::{InvalidRelayUrls, RelayUrls};
 
 const NO_CONTENT_CHALLENGE_HEADER: &str = "X-Iroh-Challenge";
 const NO_CONTENT_RESPONSE_HEADER: &str = "X-Iroh-Response";
@@ -144,8 +145,24 @@ pub struct RelayConfig {
     pub limits: Limits,
     /// Key cache capacity.
     pub key_cache_capacity: Option<usize>,
+    /// Listen queue length (defaults to 1024, capped by `net.core.somaxconn` on Linux).
+    pub listen_backlog: Option<u32>,
     /// Access control for incoming connections.
     pub access: Arc<dyn DynAccessControl>,
+    /// Minimum relay protocol version to negotiate.
+    ///
+    /// See [`RelayServiceBuilder::min_protocol_version`].
+    pub min_protocol_version: ProtocolVersion,
+    /// Relay URLs clients use to reach this relay.
+    ///
+    /// Required to offer [`ProtocolVersion::V3`]. See [`RelayServiceBuilder::relay_urls`].
+    pub relay_urls: Option<RelayUrls>,
+    /// Pre-bound listener for the HTTP server, used instead of binding
+    /// [`Self::http_bind_addr`].
+    ///
+    /// Populated via [`Self::from_http_listener`], which also initializes
+    /// [`Self::http_bind_addr`] to the listener's local address.
+    http_listener: Option<std::net::TcpListener>,
 }
 
 impl RelayConfig {
@@ -160,7 +177,39 @@ impl RelayConfig {
             tls: None,
             limits: Limits::default(),
             key_cache_capacity: None,
+            listen_backlog: None,
             access: Arc::new(AllowAll),
+            min_protocol_version: ProtocolVersion::OLDEST,
+            relay_urls: None,
+            http_listener: None,
+        }
+    }
+
+    /// Creates a new [`RelayConfig`] that serves HTTP on a pre-bound `listener`.
+    ///
+    /// Initializes [`Self::http_bind_addr`] to `listener.local_addr()` and uses the same
+    /// defaults as [`Self::new`]. Binding up front lets callers learn an OS-assigned port
+    /// before spawning, for example to populate [`Self::relay_urls`].
+    ///
+    /// When spawning, `listener` is used directly instead of binding
+    /// [`Self::http_bind_addr`], so later changes to [`Self::http_bind_addr`] or
+    /// [`Self::listen_backlog`] do not affect it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `listener.local_addr()` fails.
+    pub fn from_http_listener(listener: std::net::TcpListener) -> std::io::Result<Self> {
+        let mut config = Self::new(listener.local_addr()?);
+        config.http_listener = Some(listener);
+        Ok(config)
+    }
+
+    /// Takes the pre-bound HTTP listener if present, or falls back to
+    /// [`Self::http_bind_addr`].
+    fn take_http_bind(&mut self) -> http_server::Bind {
+        match self.http_listener.take() {
+            Some(listener) => http_server::Bind::Listener(listener),
+            None => http_server::Bind::Addr(self.http_bind_addr),
         }
     }
 }
@@ -472,6 +521,12 @@ pub struct TlsConfig {
     pub https_bind_addr: SocketAddr,
     /// Mode for getting a cert.
     pub cert: CertConfig,
+    /// Pre-bound listener for the HTTPS server, used instead of binding
+    /// [`Self::https_bind_addr`].
+    ///
+    /// Populated via [`Self::from_https_listener`], which also initializes
+    /// [`Self::https_bind_addr`] to the listener's local address.
+    https_listener: Option<std::net::TcpListener>,
 }
 
 impl TlsConfig {
@@ -480,6 +535,35 @@ impl TlsConfig {
         Self {
             https_bind_addr: https_bind_addr.into(),
             cert,
+            https_listener: None,
+        }
+    }
+
+    /// Creates a new [`TlsConfig`] that serves HTTPS on a pre-bound `listener`.
+    ///
+    /// Initializes [`Self::https_bind_addr`] to `listener.local_addr()`. When spawning,
+    /// `listener` is used directly instead of binding [`Self::https_bind_addr`], so later
+    /// changes to [`Self::https_bind_addr`] or [`RelayConfig::listen_backlog`] do not
+    /// affect it. See [`RelayConfig::from_http_listener`] for the typical use case.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `listener.local_addr()` fails.
+    pub fn from_https_listener(
+        listener: std::net::TcpListener,
+        cert: CertConfig,
+    ) -> std::io::Result<Self> {
+        let mut config = Self::new(listener.local_addr()?, cert);
+        config.https_listener = Some(listener);
+        Ok(config)
+    }
+
+    /// Takes the pre-bound HTTPS listener if present, or falls back to
+    /// [`Self::https_bind_addr`].
+    fn take_https_bind(&mut self) -> http_server::Bind {
+        match self.https_listener.take() {
+            Some(listener) => http_server::Bind::Listener(listener),
+            None => http_server::Bind::Addr(self.https_bind_addr),
         }
     }
 }
@@ -668,6 +752,10 @@ pub enum SpawnError {
         #[error(std_err)]
         source: std::io::Error,
     },
+    #[error("Invalid relay configuration")]
+    RelayConfig {
+        source: http_server::MissingRelayUrls,
+    },
 }
 
 /// Server task errors
@@ -715,7 +803,7 @@ impl Server {
         let mut captive = None;
         let startup = async {
             let (http_addr, tls_config) = match config.relay {
-                Some(relay_config) => {
+                Some(mut relay_config) => {
                     debug!("Starting Relay server");
                     let mut headers = HeaderMap::new();
                     for (name, value) in TLS_HEADERS.iter() {
@@ -727,8 +815,8 @@ impl Server {
                         );
                     }
                     let relay_bind_addr = match relay_config.tls {
-                        Some(ref tls) => tls.https_bind_addr,
-                        None => relay_config.http_bind_addr,
+                        Some(ref mut tls) => tls.take_https_bind(),
+                        None => relay_config.take_http_bind(),
                     };
                     let key_cache_capacity = relay_config
                         .key_cache_capacity
@@ -738,6 +826,13 @@ impl Server {
                         .headers(headers)
                         .key_cache_capacity(key_cache_capacity)
                         .access(relay_config.access)
+                        .listen_backlog(
+                            relay_config
+                                .listen_backlog
+                                .unwrap_or(DEFAULT_LISTEN_BACKLOG),
+                        )
+                        .min_protocol_version(relay_config.min_protocol_version)
+                        .relay_urls(relay_config.relay_urls)
                         .request_handler(Method::GET, "/", Box::new(root_handler))
                         .request_handler(Method::GET, "/index.html", Box::new(root_handler))
                         .request_handler(Method::GET, probe_route(), Box::new(probe_handler))
@@ -806,9 +901,11 @@ impl Server {
 
                             // Some services always need to be served over HTTP without TLS.  Run
                             // these standalone.
-                            let http_listener = TcpListener::bind(&relay_config.http_bind_addr)
-                                .await
-                                .map_err(|err| e!(SpawnError::BindTlsListener, err))?;
+                            let http_listener = match relay_config.http_listener.take() {
+                                Some(listener) => from_std_listener(listener),
+                                None => TcpListener::bind(&relay_config.http_bind_addr).await,
+                            }
+                            .map_err(|err| e!(SpawnError::BindTlsListener, err))?;
                             let http_addr = http_listener
                                 .local_addr()
                                 .map_err(|err| e!(SpawnError::NoLocalAddr, err))?;
@@ -1201,6 +1298,12 @@ fn healthz_handler(
         .map_err(|err| Box::new(err) as HyperError)
 }
 
+/// Converts an already bound std listener into a tokio listener.
+fn from_std_listener(listener: std::net::TcpListener) -> std::io::Result<TcpListener> {
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
+}
+
 #[cfg(test)]
 struct CaptiveConnectionDrop(Option<Arc<std::sync::atomic::AtomicBool>>);
 #[cfg(test)]
@@ -1261,12 +1364,7 @@ async fn run_captive_portal_service(
                             }
                         });
                     }
-                    Err(err) => {
-                        error!(
-                            "[CaptivePortalService] failed to accept connection: {:#?}",
-                            err
-                        );
-                    }
+                    Err(err) => handle_accept_error(err).await,
                 }
             }
         }
@@ -1833,6 +1931,62 @@ mod tests {
             .context("relay connect")?;
 
         server.shutdown().await.context("relay server shutdown")?;
+        Ok(())
+    }
+
+    /// Runs a TLS handshake with a test relay's HTTPS listener, using a client with
+    /// `provider`, and returns the negotiated key exchange group.
+    async fn https_key_exchange_group(
+        provider: rustls::crypto::CryptoProvider,
+    ) -> Result<rustls::NamedGroup> {
+        let server = Server::spawn(super::testing::server_config()).await?;
+        let addr = server.https_addr().context("no https listener")?;
+
+        let client_config = CaTlsConfig::insecure_skip_verify()
+            .client_config(Arc::new(provider))
+            .anyerr()?;
+        let tcp = tokio::net::TcpStream::connect(addr).await.anyerr()?;
+        let stream = tokio_rustls::TlsConnector::from(Arc::new(client_config))
+            .connect("localhost".try_into().anyerr()?, tcp)
+            .await
+            .anyerr()?;
+        let group = stream
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .map(|group| group.name());
+
+        server.shutdown().await.context("relay server shutdown")?;
+        group.context("no key exchange group")
+    }
+
+    /// A client with iroh-relay's default provider negotiates the post-quantum hybrid key
+    /// exchange with a relay server.
+    #[cfg(any(feature = "tls-ring-ml-kem", feature = "tls-aws-lc-rs"))]
+    #[tokio::test]
+    #[traced_test]
+    async fn test_https_key_exchange_post_quantum_hybrid() -> Result {
+        let provider = Arc::unwrap_or_clone(default_provider());
+        assert_eq!(
+            https_key_exchange_group(provider).await?,
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        Ok(())
+    }
+
+    /// A client that only offers X25519 can still connect to a relay server.
+    #[cfg(feature = "tls-ring")]
+    #[tokio::test]
+    #[traced_test]
+    async fn test_https_key_exchange_classical_client() -> Result {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: vec![rustls::crypto::ring::kx_group::X25519],
+            ..rustls::crypto::ring::default_provider()
+        };
+        assert_eq!(
+            https_key_exchange_group(provider).await?,
+            rustls::NamedGroup::X25519
+        );
         Ok(())
     }
 }

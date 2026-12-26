@@ -216,7 +216,7 @@ impl Client {
         status: Status,
     ) -> Result<(), TrySendError<RelayToClientMsg>> {
         let message = match self.protocol_version {
-            ProtocolVersion::V2 => RelayToClientMsg::Status(status),
+            ProtocolVersion::V2 | ProtocolVersion::V3 => RelayToClientMsg::Status(status),
             ProtocolVersion::V1 => RelayToClientMsg::Health {
                 problem: status.to_string(),
             },
@@ -392,7 +392,7 @@ where
                     // Notify the client once per connection.
                     // V1 clients are not notified.
                     rate_limit_notified = true;
-                    if limited && self.protocol_version == ProtocolVersion::V2 {
+                    if limited && self.protocol_version >= ProtocolVersion::V2 {
                         debug!("connection is rate-limited, notifying client");
                         self.write_frame(RelayToClientMsg::Status(Status::RateLimited))
                             .await
@@ -520,7 +520,7 @@ where
                 if let Err(err @ ForwardPacketError { .. }) =
                     self.handle_frame_send_packet(dst_key, datagrams)
                 {
-                    warn!("failed to handle send packet frame: {err:#}");
+                    debug!("failed to handle send packet frame: {err:#}");
                 }
                 self.metrics.bytes_recv.inc_by(packet_len as u64);
             }
@@ -564,7 +564,7 @@ pub(crate) enum SendError {
 #[stack_error(derive, add_meta)]
 #[error("failed to forward packet: {reason:?}")]
 pub struct ForwardPacketError {
-    reason: SendError,
+    pub(crate) reason: SendError,
 }
 
 /// Tracks how many unique endpoints have been seen during the last day.

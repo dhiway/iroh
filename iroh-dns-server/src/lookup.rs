@@ -6,7 +6,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use hickory_server::proto::rr::{Name, RecordSet, RecordType};
+use hickory_server::proto::rr::{Name, RecordType};
 use iroh_base::PublicKey;
 use iroh_dns::pkarr::SignedPacket;
 use n0_error::{Result, StdResultExt, bail_any};
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::{
-    store::ZoneStore,
+    store::{ZoneLookup, ZoneStore},
     util::{
         PublicKeyBytes, signed_packet_to_hickory_message, signed_packet_to_hickory_records_with_ttl,
     },
@@ -213,12 +213,12 @@ impl Backend {
         key: &PublicKeyBytes,
         name: &Name,
         kind: RecordType,
-    ) -> Result<Option<Arc<RecordSet>>> {
+    ) -> Result<ZoneLookup> {
         if let Self::Store(store) = self {
             return store.resolve(key, name, kind).await;
         }
         let Some(lease) = self.admitted(key).await? else {
-            return Ok(None);
+            return Ok(ZoneLookup::NxDomain);
         };
         let (_, mut sets) = signed_packet_to_hickory_records_with_ttl(&lease.packet, |record| {
             lease
@@ -226,10 +226,12 @@ impl Backend {
                 .and_then(|timing| PacketLease::ttl_left(record.ttl, timing))
         })
         .anyerr()?;
-        Ok(sets.remove(&hickory_server::proto::rr::RrKey::new(
-            name.clone().into(),
-            kind,
-        )))
+        Ok(sets
+            .remove(&hickory_server::proto::rr::RrKey::new(
+                name.clone().into(),
+                kind,
+            ))
+            .map_or(ZoneLookup::NoData, ZoneLookup::Found))
     }
     pub(crate) async fn packet(&self, key: &PublicKeyBytes) -> Result<Option<SignedPacket>> {
         if let Self::Store(store) = self {

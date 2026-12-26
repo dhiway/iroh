@@ -296,11 +296,13 @@ async fn mixed_records_and_rrsets_use_original_age_and_minimum_ttl() {
             Duration::from_secs(60),
         );
         let backend = Backend::injected(host(Some(lease)));
-        let set = backend
+        let crate::store::ZoneLookup::Found(set) = backend
             .resolve(&key, &Name::from_utf8("_iroh.").unwrap(), RecordType::TXT)
             .await
             .unwrap()
-            .unwrap();
+        else {
+            panic!("fresh records missing")
+        };
         // Two still-fresh records survive. Subsecond process elapsed floors TTL.
         assert_eq!(set.records_without_rrsigs().count(), 2);
         assert!((1..=7).contains(&set.ttl()));
