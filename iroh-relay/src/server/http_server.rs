@@ -1662,7 +1662,7 @@ mod tests {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let request = format!(
             "GET /relay HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ZmFrZS1rZXktMTIzNDU2Nw==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
-            ProtocolVersion::all_joined()
+            ProtocolVersion::join(ProtocolVersion::ALL.iter().copied())
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         stream
