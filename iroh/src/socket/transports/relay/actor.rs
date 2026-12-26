@@ -1344,7 +1344,7 @@ impl RelayActor {
         .await;
         // Ensure we have an ActiveRelayActor for the current home relay.
         if let Some(home_url) = home_url {
-            self.active_relay_handle(home_url);
+            let _ = self.active_relay_handle(home_url);
         }
     }
 
